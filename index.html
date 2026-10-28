@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+	<title>threejs-path-trace</title>
+	<meta name="description" content="Photorealistic, fully client-side 3D model viewer with real-time path tracing." />
+	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffb547' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M12 2 3 7v10l9 5 9-5V7z'/%3E%3Cpath d='m3 7 9 5 9-5M12 12v10'/%3E%3C/svg%3E" />
+</head>
+<body>
+	<div id="app">
+		<div id="viewport"></div>
+
+		<header class="topbar">
+			<div class="brand" aria-hidden="true">
+				<svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z" /><path d="m3 7 9 5 9-5M12 12v10" /></svg>
+			</div>
+			<div class="title">
+				<h1 id="model-name">Loading…</h1>
+				<p id="model-meta"></p>
+			</div>
+		</header>
+
+		<div class="hud-left">
+			<div id="mode-switch" class="mode-switch" role="radiogroup" aria-label="Render mode" title="Render mode (P)">
+				<button role="radio" data-mode="pbr">PBR</button>
+				<button role="radio" data-mode="pathtracing">Path tracing</button>
+			</div>
+			<div id="status" class="status">
+				<span class="dot"></span>
+				<span id="status-text">Starting</span>
+				<span class="meter"><i id="status-progress"></i></span>
+			</div>
+		</div>
+
+		<nav class="toolbar" aria-label="Viewer controls">
+			<button data-action="models" title="Models (M)"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z" /><path d="m3 7 9 5 9-5M12 12v10" /></svg></button>
+			<button data-action="open" title="Open files (O)"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></svg></button>
+			<span class="sep"></span>
+			<button data-action="frame" title="Reset view (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /><circle cx="12" cy="12" r="3" /></svg></button>
+			<button data-action="rotate" data-toggle="autoRotate" title="Auto-rotate (R)"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9" /><path d="M20 4v5h-5" /></svg></button>
+			<button data-action="screenshot" title="Screenshot (S)"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg></button>
+			<span class="sep"></span>
+			<button data-action="settings" title="Settings (Tab)"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" /><circle cx="15" cy="6" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="18" r="2" /></svg></button>
+			<button data-action="fullscreen" title="Fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" /></svg></button>
+		</nav>
+
+		<aside id="panel" class="panel" aria-label="Settings">
+			<div class="tabs" role="tablist"></div>
+			<div class="panel-body"></div>
+			<footer class="hint">Double-click to focus · Drop files anywhere · <kbd>?</kbd> shortcuts</footer>
+		</aside>
+
+		<div id="anim-bar" class="anim-bar" hidden>
+			<button id="anim-play" title="Play / pause (Space)"></button>
+			<input id="anim-scrub" type="range" min="0" max="1" step="0.001" value="0" />
+			<span id="anim-time">0.0s</span>
+			<select id="anim-clip"></select>
+		</div>
+
+		<div id="loading" class="loading" hidden>
+			<div class="spinner"></div>
+			<p id="loading-text">Loading</p>
+			<div class="meter"><i id="loading-progress"></i></div>
+		</div>
+
+		<div id="drop" class="drop" hidden>
+			<div>
+				<svg viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16" /></svg>
+				<p>Drop to view</p>
+				<small>glTF · GLB · FBX · OBJ · STL · PLY · DAE · 3MF · USDZ · ZIP — or an HDR/EXR environment</small>
+			</div>
+		</div>
+
+		<div id="models" class="sheet" hidden>
+			<div class="sheet-card">
+				<header><h2>Models</h2><button class="close" data-close>&times;</button></header>
+				<div id="sample-grid" class="sample-grid"></div>
+				<button class="primary wide" data-action="open">Open your own files…</button>
+				<p class="muted">Files never leave your computer: everything is decoded and rendered in this tab.</p>
+			</div>
+		</div>
+
+		<div id="help" class="sheet" hidden>
+			<div class="sheet-card narrow">
+				<header><h2>Shortcuts</h2><button class="close" data-close>&times;</button></header>
+				<dl class="keys">
+					<dt>Left drag</dt><dd>Orbit</dd>
+					<dt>Right drag / Shift</dt><dd>Pan</dd>
+					<dt>Wheel</dt><dd>Zoom</dd>
+					<dt>Double-click</dt><dd>Focus point (also sets depth-of-field focus)</dd>
+					<dt>P</dt><dd>Switch render mode: PBR ↔ Path tracing</dd>
+					<dt>R</dt><dd>Auto-rotate</dd>
+					<dt>0</dt><dd>Reset view</dd>
+					<dt>1 – 4</dt><dd>Final · Clay · Normals · Wireframe</dd>
+					<dt>Space</dt><dd>Play / pause animation</dd>
+					<dt>S</dt><dd>Screenshot</dd>
+					<dt>F</dt><dd>Fullscreen</dd>
+					<dt>Tab</dt><dd>Settings panel</dd>
+					<dt>M / O</dt><dd>Models / open files</dd>
+				</dl>
+			</div>
+		</div>
+
+		<div id="toast" class="toast" role="status"></div>
+
+		<input id="file-input" type="file" multiple hidden />
+		<input id="env-input" type="file" accept=".hdr,.exr" hidden />
+	</div>
+
+	<script type="module" src="/src/main.js"></script>
+</body>
+</html>
