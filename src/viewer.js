@@ -10,6 +10,7 @@ import {
 import { N8AOPostPass } from 'n8ao';
 import { WebGLPathTracer, PhysicalCamera, GradientEquirectTexture, DenoiseMaterial } from 'three-gpu-pathtracer';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { AIDenoiser } from './denoiser.js';
 
 export const HDRIS = [
 	{ id: 'studio_small_09', name: 'Studio' },
@@ -42,6 +43,8 @@ export const RENDER_MODES = [ 'pbr', 'pathtracing' ];
 const HANDOFF_SAMPLES = 10;
 // Below this sample count the displayed image is blended towards an edge-aware denoised copy.
 const DENOISE_UNTIL = 48;
+// The first AI denoise runs at this sample count; with albedo and normal guides it is already clean.
+const FIRST_AI_DENOISE = 16;
 
 export const DEFAULTS = {
 	// lighting
@@ -69,6 +72,8 @@ export const DEFAULTS = {
 	pathTracing: true,
 	maxSamples: 1024,
 	bounces: 8,
+	aiDenoise: true,
+	denoiseEvery: 64,
 	resolution: 1,
 	toneMapping: 'neutral',
 	ao: true,
@@ -247,6 +252,7 @@ export class Viewer extends EventTarget {
 		);
 		this.floor.scale.setScalar( 5 );
 		this.floor.receiveShadow = true;
+		this.floor.userData.auxNormal = new THREE.Vector3( 0, 1, 0 ); // flat, faded normal for the AI denoiser
 		this.floor.renderOrder = - 1;
 		scene.add( this.floor );
 
@@ -334,11 +340,17 @@ export class Viewer extends EventTarget {
 			const autoClear = renderer.autoClear;
 			renderer.autoClear = false;
 			renderer.toneMapping = TONE_MAPPING[ this.settings.toneMapping ].three;
+
+			// once an AI denoised image exists it replaces the raw accumulation until the next pass lands;
+			// it goes through the path tracer's own quad so tone mapping and colour space match exactly
+			const aiReady = this.settings.aiDenoise && this.aiDenoiser.ready;
+			quad.material.map = aiReady ? this.aiDenoiser.texture : target.texture;
 			quad.render( renderer );
+			quad.material.map = target.texture;
 
 			// low sample counts: lay an edge-aware denoised copy on top, fading it out as samples accumulate
 			const denoise = THREE.MathUtils.clamp( 1 - ( pt.samples - HANDOFF_SAMPLES ) / ( DENOISE_UNTIL - HANDOFF_SAMPLES ), 0, 1 );
-			if ( denoise > 0 ) {
+			if ( denoise > 0 && ! aiReady ) {
 
 				this.denoiseQuad.material.map = target.texture;
 				this.denoiseQuad.material.opacity = denoise * quad.material.opacity;
@@ -350,6 +362,8 @@ export class Viewer extends EventTarget {
 			renderer.autoClear = autoClear;
 
 		};
+
+		this.aiDenoiser = new AIDenoiser( this.renderer );
 
 	}
 
@@ -425,6 +439,7 @@ export class Viewer extends EventTarget {
 		if ( has( 'autoRotate' ) ) this.controls.autoRotate = s.autoRotate;
 
 		if ( has( 'bounces' ) ) this.pathTracer.bounces = s.bounces;
+		if ( has( 'aiDenoise' ) || has( 'denoiseEvery' ) ) this.aiDenoiser.reset();
 		if ( has( 'maxSamples' ) ) this.pathTracer.pausePathTracing = false;
 
 		if ( has( 'resolution' ) ) this._resize();
@@ -943,9 +958,11 @@ export class Viewer extends EventTarget {
 
 			this.pathTracer.pausePathTracing = this.pathTracer.samples >= this.settings.maxSamples;
 			this.pathTracer.renderSample();
+			this._updateAIDenoise();
 
 		} else {
 
+			if ( this.aiDenoiser.samples > 0 ) this.aiDenoiser.reset();
 			this.composer.render( dt );
 
 		}
@@ -954,6 +971,33 @@ export class Viewer extends EventTarget {
 
 			const resolve = this._captureQueue.shift();
 			this.renderer.domElement.toBlob( resolve, 'image/png' );
+
+		}
+
+	}
+
+	// Denoise every `denoiseEvery` samples, plus once more when the render reaches its sample limit.
+	_updateAIDenoise() {
+
+		const ai = this.aiDenoiser;
+		const s = this.settings;
+		const samples = this.pathTracer.samples;
+
+		// the accumulation restarted (camera, scene or setting change): drop the stale result
+		if ( samples < ai.samples ) ai.reset();
+		if ( ! s.aiDenoise || ! ai.available || ai.running ) return;
+
+		// fetch the network and compile it for this image size while the first samples accumulate
+		const { width, height } = this.pathTracer.target;
+		ai.prepare( width, height );
+
+		// a quick first pass, then on multiples of `denoiseEvery`
+		const step = Math.max( 1, s.denoiseEvery );
+		const next = ai.samples === 0 ? Math.min( FIRST_AI_DENOISE, step ) : ( Math.floor( ai.samples / step ) + 1 ) * step;
+		const finished = samples >= s.maxSamples;
+		if ( samples >= next || ( finished && ai.samples < samples ) ) {
+
+			ai.denoise( this.pathTracer, this.scene, this.camera );
 
 		}
 

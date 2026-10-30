@@ -497,6 +497,10 @@ const TABS = {
 			when( s => s.pathTracing,
 				select( 'maxSamples', 'Samples', [ 128, 256, 512, 1024, 2048, 4096, 16384 ].map( n => [ n, `${ n } spp` ] ) ),
 				slider( 'bounces', 'Light bounces', 1, 20, 1 ),
+				toggle( 'aiDenoise', 'AI denoise (OIDN)' ),
+				when( s => s.aiDenoise, slider( 'denoiseEvery', 'Denoise every', 16, 256, 16, v => `${ v } spp` ) ),
+				when( s => s.aiDenoise && ! viewer.aiDenoiser.available,
+					el( 'p', { class: 'muted', style: 'text-align:left;margin:4px 0 0' }, 'AI denoise needs a browser with WebGPU; using the built-in filter instead.' ) ),
 				el( 'p', { class: 'muted', style: 'text-align:left;margin:6px 0 0' }, 'Physically based global illumination, soft shadows, reflections and refraction. Converges while the camera is still.' ),
 			),
 		),
@@ -637,15 +641,16 @@ setInterval( () => {
 	} else if ( viewer.pathTracingActive ) {
 
 		const n = Math.floor( viewer.samples );
+		const ai = s.aiDenoise ? { loading: ' · loading denoiser…', running: ' · denoising…', ready: ' · denoised' }[ viewer.aiDenoiser.status ] ?? '' : '';
 		if ( n >= s.maxSamples ) {
 
 			state = 'done';
-			text = `Path traced · ${ s.maxSamples } spp`;
+			text = `Path traced · ${ s.maxSamples } spp${ ai }`;
 
 		} else if ( n >= 1 ) {
 
 			state = 'tracing';
-			text = `Path tracing · ${ n } / ${ s.maxSamples }`;
+			text = `Path tracing · ${ n } / ${ s.maxSamples }${ ai }`;
 			$( '#status-progress' ).style.width = `${ ( n / s.maxSamples ) * 100 }%`;
 
 		}

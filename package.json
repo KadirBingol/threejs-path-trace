@@ -11,6 +11,7 @@
   "description": "Photorealistic, fully client-side 3D model viewer with progressive path tracing",
   "dependencies": {
     "n8ao": "^2.0.1",
+    "oidn-web": "^0.5.0",
     "postprocessing": "^6.39.5",
     "three": "^0.186.1",
     "three-gpu-pathtracer": "^0.0.27",
