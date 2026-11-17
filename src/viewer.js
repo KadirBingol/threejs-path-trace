@@ -8,9 +8,9 @@ import {
 	ToneMappingMode, SMAAEffect, SMAAPreset, VignetteEffect,
 } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
-import { WebGLPathTracer, PhysicalCamera, GradientEquirectTexture, DenoiseMaterial } from 'three-gpu-pathtracer';
-import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { WebGLPathTracer, PhysicalCamera, GradientEquirectTexture } from 'three-gpu-pathtracer';
 import { AIDenoiser } from './denoiser.js';
+import { LiveDenoiser } from './liveDenoiser.js';
 
 export const HDRIS = [
 	{ id: 'studio_small_09', name: 'Studio' },
@@ -38,11 +38,13 @@ const TONE_MAPPING = {
 
 export const RENDER_MODES = [ 'pbr', 'pathtracing' ];
 
-// The path traced image only replaces the PBR image once it has this many samples per
-// pixel; earlier than that it is mostly speckle, which reads as flickering / z-fighting.
-const HANDOFF_SAMPLES = 10;
-// Below this sample count the displayed image is blended towards an edge-aware denoised copy.
-const DENOISE_UNTIL = 48;
+// The camera counts as moving until it has been still for this long. While it moves, every frame
+// is a single path traced sample at reduced resolution, denoised live.
+const MOTION_SETTLE_MS = 120;
+// Frame time the reduced motion resolution aims for, and its bounds (fraction of full resolution).
+const MOTION_FRAME_MS = 33;
+const MOTION_SCALE_MIN = 0.25;
+const MOTION_SCALE_MAX = 1;
 // The first AI denoise runs at this sample count; with albedo and normal guides it is already clean.
 const FIRST_AI_DENOISE = 16;
 
@@ -72,6 +74,7 @@ export const DEFAULTS = {
 	pathTracing: true,
 	maxSamples: 1024,
 	bounces: 8,
+	liveDenoise: true,
 	aiDenoise: true,
 	denoiseEvery: 64,
 	resolution: 1,
@@ -186,6 +189,7 @@ function toStandard( m ) {
 
 }
 
+const _motionSize = new THREE.Vector2();
 const _tmpCenter = new THREE.Vector3();
 
 export class Viewer extends EventTarget {
@@ -318,52 +322,25 @@ export class Viewer extends EventTarget {
 	_initPathTracer() {
 
 		const pt = this.pathTracer = new WebGLPathTracer( this.renderer );
-		pt.renderDelay = 150;
-		pt.minSamples = HANDOFF_SAMPLES;
-		pt.fadeDuration = 500;
+		// show the path tracer from its very first sample: the live denoiser makes it presentable
+		pt.renderDelay = 0;
+		pt.minSamples = 1;
+		pt.fadeDuration = 0;
 		pt.stableNoise = true;
 		pt.filterGlossyFactor = 0.5;
 		pt.multipleImportanceSampling = true;
 		pt.transmissiveBounces = 12;
 		pt.tiles.set( 2, 2 );
 		pt.rasterizeSceneCallback = () => this.composer.render( this._delta );
-		this.denoiseQuad = new FullScreenQuad( new DenoiseMaterial( {
-			sigma: 2.5,
-			kSigma: 2,
-			threshold: 0.12,
-			transparent: true,
-			blending: THREE.NormalBlending,
-			premultipliedAlpha: false,
-		} ) );
-		pt.renderToCanvasCallback = ( target, renderer, quad ) => {
-
-			const autoClear = renderer.autoClear;
-			renderer.autoClear = false;
-			renderer.toneMapping = TONE_MAPPING[ this.settings.toneMapping ].three;
-
-			// once an AI denoised image exists it replaces the raw accumulation until the next pass lands;
-			// it goes through the path tracer's own quad so tone mapping and colour space match exactly
-			const aiReady = this.settings.aiDenoise && this.aiDenoiser.ready;
-			quad.material.map = aiReady ? this.aiDenoiser.texture : target.texture;
-			quad.render( renderer );
-			quad.material.map = target.texture;
-
-			// low sample counts: lay an edge-aware denoised copy on top, fading it out as samples accumulate
-			const denoise = THREE.MathUtils.clamp( 1 - ( pt.samples - HANDOFF_SAMPLES ) / ( DENOISE_UNTIL - HANDOFF_SAMPLES ), 0, 1 );
-			if ( denoise > 0 && ! aiReady ) {
-
-				this.denoiseQuad.material.map = target.texture;
-				this.denoiseQuad.material.opacity = denoise * quad.material.opacity;
-				this.denoiseQuad.render( renderer );
-
-			}
-
-			renderer.toneMapping = THREE.NoToneMapping;
-			renderer.autoClear = autoClear;
-
-		};
+		pt.renderToCanvasCallback = ( target, renderer, quad ) => this._present( target, pt.samples, quad, this.liveDenoiser );
 
 		this.aiDenoiser = new AIDenoiser( this.renderer );
+		this.liveDenoiser = new LiveDenoiser( this.renderer );
+		// a second instance for the reduced motion resolution, so switching never reallocates
+		this.motionDenoiser = new LiveDenoiser( this.renderer );
+		this._cameraChangedAt = - Infinity;
+		this._motionScale = 0.5;
+		this._motionFrameMs = MOTION_FRAME_MS;
 
 	}
 
@@ -378,7 +355,8 @@ export class Viewer extends EventTarget {
 
 	/**
 	 * 'pbr'         – real-time physically based rasterizer only.
-	 * 'pathtracing' – PBR while the camera moves, progressive path tracing once it is still.
+	 * 'pathtracing' – live denoised path tracing at reduced resolution while the camera moves,
+	 *                 progressive full-resolution path tracing once it is still.
 	 */
 	setRenderMode( mode ) {
 
@@ -440,6 +418,7 @@ export class Viewer extends EventTarget {
 
 		if ( has( 'bounces' ) ) this.pathTracer.bounces = s.bounces;
 		if ( has( 'aiDenoise' ) || has( 'denoiseEvery' ) ) this.aiDenoiser.reset();
+
 		if ( has( 'maxSamples' ) ) this.pathTracer.pausePathTracing = false;
 
 		if ( has( 'resolution' ) ) this._resize();
@@ -838,6 +817,7 @@ export class Viewer extends EventTarget {
 
 	_onCameraChange() {
 
+		this._cameraChangedAt = performance.now();
 		if ( this._ptReady ) this.pathTracer.updateCamera();
 
 	}
@@ -873,6 +853,13 @@ export class Viewer extends EventTarget {
 
 		const s = this.settings;
 		return s.pathTracing && this._ptReady && s.viewMode === 'final' && ! this.animPlaying && ! this.animDirty;
+
+	}
+
+	/** True while the camera moves and the path tracer shows live, reduced-resolution frames. */
+	get moving() {
+
+		return this.pathTracingActive && !! this._moving;
 
 	}
 
@@ -956,9 +943,24 @@ export class Viewer extends EventTarget {
 
 		if ( active ) {
 
-			this.pathTracer.pausePathTracing = this.pathTracer.samples >= this.settings.maxSamples;
-			this.pathTracer.renderSample();
-			this._updateAIDenoise();
+			if ( this._updateMotion() ) {
+
+				this._renderMotionFrame();
+
+			} else {
+
+				const pt = this.pathTracer;
+				// a restarted accumulation (camera, scene or material change) needs fresh guide buffers,
+				// and its first sample is traced whole so no frame shows a partly traced image;
+				// afterwards tiles keep the page responsive
+				if ( pt.samples === 0 ) this.liveDenoiser.invalidate();
+				const tiles = pt.samples < 1 ? 1 : 2;
+				pt.tiles.set( tiles, tiles );
+				pt.pausePathTracing = pt.samples >= this.settings.maxSamples;
+				pt.renderSample();
+				this._updateAIDenoise();
+
+			}
 
 		} else {
 
@@ -973,6 +975,92 @@ export class Viewer extends EventTarget {
 			this.renderer.domElement.toBlob( resolve, 'image/png' );
 
 		}
+
+	}
+
+	// Draws a path traced image to the canvas through the path tracer's own quad, so tone mapping and
+	// colour space match exactly. An AI denoised image replaces the accumulation until the next pass
+	// lands; otherwise every frame is filtered live.
+	_present( target, samples, quad, liveDenoiser ) {
+
+		const renderer = this.renderer;
+		const autoClear = renderer.autoClear;
+		renderer.autoClear = false;
+		renderer.toneMapping = TONE_MAPPING[ this.settings.toneMapping ].three;
+
+		let map = target.texture;
+		if ( liveDenoiser === this.liveDenoiser && this.settings.aiDenoise && this.aiDenoiser.ready ) map = this.aiDenoiser.texture;
+		else if ( this.settings.liveDenoise ) map = liveDenoiser.render( target, samples, this.scene, this.camera );
+		quad.material.map = map;
+		quad.render( renderer );
+		quad.material.map = target.texture;
+
+		renderer.toneMapping = THREE.NoToneMapping;
+		renderer.autoClear = autoClear;
+
+	}
+
+	// True while the camera moves. Also adapts the motion resolution so motion frames hold
+	// MOTION_FRAME_MS, measured as unclamped wall time between frames (the browser holds frames
+	// back while the GPU is busy).
+	_updateMotion() {
+
+		const now = performance.now();
+		const frameMs = Math.min( now - ( this._lastFrameAt ?? now ), 250 );
+		const wasMoving = this._moving;
+		this._lastFrameAt = now;
+		this._moving = now - this._cameraChangedAt < MOTION_SETTLE_MS;
+
+		if ( this._moving && wasMoving && frameMs > 0 ) {
+
+			this._motionFrameMs += ( frameMs - this._motionFrameMs ) * 0.2;
+			const ideal = this._motionScale * Math.sqrt( MOTION_FRAME_MS / this._motionFrameMs );
+			// hysteresis: only resize once the ideal is clearly past the next 5% step
+			if ( Math.abs( ideal - this._motionScale ) > 0.075 ) {
+
+				this._motionScale = THREE.MathUtils.clamp( Math.round( ideal * 20 ) / 20, MOTION_SCALE_MIN, MOTION_SCALE_MAX );
+				this._motionFrameMs = MOTION_FRAME_MS;
+
+			}
+
+		}
+
+		return this._moving;
+
+	}
+
+	// One whole path traced sample at the motion resolution, denoised live and drawn to the canvas.
+	// It uses the path tracer's own low-resolution renderer, which shares the full-resolution one's
+	// scene, materials and camera, so neither has to be resized when motion starts or stops.
+	_renderMotionFrame() {
+
+		const pt = this.pathTracer;
+		const main = pt._pathTracer;
+		const low = pt._lowResPathTracer;
+
+		this.renderer.getDrawingBufferSize( _motionSize );
+		const width = Math.max( 1, Math.floor( _motionSize.x * this._motionScale ) );
+		const height = Math.max( 1, Math.floor( _motionSize.y * this._motionScale ) );
+		low.getSize( _motionSize );
+		if ( _motionSize.x !== width || _motionSize.y !== height ) low.setSize( width, height );
+
+		low.material = main.material;
+		low.alpha = main.alpha;
+		low.tiles.set( 1, 1 );
+		low.reset();
+		low.update();
+
+		if ( pt.isCompiling || low.samples < 1 ) {
+
+			this.composer.render( this._delta );
+			return;
+
+		}
+
+		this.motionDenoiser.invalidate();
+		this.renderer.setRenderTarget( null );
+		pt._quad.material.opacity = 1;
+		this._present( low.target, 1, pt._quad, this.motionDenoiser );
 
 	}
 

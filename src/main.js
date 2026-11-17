@@ -497,6 +497,7 @@ const TABS = {
 			when( s => s.pathTracing,
 				select( 'maxSamples', 'Samples', [ 128, 256, 512, 1024, 2048, 4096, 16384 ].map( n => [ n, `${ n } spp` ] ) ),
 				slider( 'bounces', 'Light bounces', 1, 20, 1 ),
+				toggle( 'liveDenoise', 'Live denoise' ),
 				toggle( 'aiDenoise', 'AI denoise (OIDN)' ),
 				when( s => s.aiDenoise, slider( 'denoiseEvery', 'Denoise every', 16, 256, 16, v => `${ v } spp` ) ),
 				when( s => s.aiDenoise && ! viewer.aiDenoiser.available,
@@ -642,7 +643,14 @@ setInterval( () => {
 
 		const n = Math.floor( viewer.samples );
 		const ai = s.aiDenoise ? { loading: ' · loading denoiser…', running: ' · denoising…', ready: ' · denoised' }[ viewer.aiDenoiser.status ] ?? '' : '';
-		if ( n >= s.maxSamples ) {
+		text = 'Starting path tracer…';
+		if ( viewer.moving ) {
+
+			state = 'tracing';
+			text = 'Path tracing · live';
+			$( '#status-progress' ).style.width = '0%';
+
+		} else if ( n >= s.maxSamples ) {
 
 			state = 'done';
 			text = `Path traced · ${ s.maxSamples } spp${ ai }`;

@@ -2,9 +2,10 @@
 
 A photorealistic 3D model viewer that runs entirely in the browser. It has no backend, and your files never leave the tab.
 
-- **Real-time while you interact.** A WebGL2 PBR rasterizer with image-based lighting, N8AO ambient occlusion, bloom, AgX/ACES/Neutral tone mapping and SMAA.
-- **Path traced when you stop.** [three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) progressively converges to a physically based image with global illumination, soft shadows, reflections, refraction, volumes, clearcoat, sheen and depth of field. It fades in after about 120 ms of stillness.
-- **AI denoised.** On browsers with WebGPU, [Open Image Denoise](https://github.com/RenderKit/oidn) (via [oidn-web](https://github.com/pissang/oidn-web)) cleans the path-traced image at 16 samples and then every 64 (adjustable under Render → Denoise every), guided by albedo and normal buffers. Other browsers fall back to the built-in edge-aware filter.
+- **Real-time PBR mode.** A WebGL2 PBR rasterizer with image-based lighting, N8AO ambient occlusion, bloom, AgX/ACES/Neutral tone mapping and SMAA.
+- **Path traced when you stop.** [three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) progressively converges to a physically based image with global illumination, soft shadows, reflections, refraction, volumes, clearcoat, sheen and depth of field.
+- **Path traced while you move.** Orbiting shows a live path-traced image instead of a rasterized preview: one sample per frame at a resolution that adapts to hold about 30 fps, cleaned on the GPU every frame by an edge-aware à-trous filter guided by albedo, normals and depth (Render → Live denoise). When the camera stops, the image restarts at full resolution and keeps being filtered as it converges.
+- **AI denoised.** On browsers with WebGPU, [Open Image Denoise](https://github.com/RenderKit/oidn) (via [oidn-web](https://github.com/pissang/oidn-web)) refines the still image at 16 samples and then every 64 (adjustable under Render → Denoise every). Other browsers keep the live filter.
 
 ## Run
 
